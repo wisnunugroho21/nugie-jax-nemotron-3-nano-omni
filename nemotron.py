@@ -312,8 +312,9 @@ class NemotronNanoBlock(nnx.Module):
     Layout:
       token embedding -> N x NemotronBlock -> RMSNorm -> LM head
 
-        RoPE is applied inside attention blocks; there is no separate learned
-        positional embedding table.
+        No positional embeddings are used (arXiv:2512.20848 §2.1):
+        "We do not use any positional embeddings, dropout, or bias on linear layers."
+        Position is implicitly encoded by the Mamba-2 recurrent layers.
     """
 
     def __init__(self, rngs: nnx.Rngs, config: NemotronConfig):

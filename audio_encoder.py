@@ -211,7 +211,7 @@ class LogMelSpectrogram(nnx.Module):
         frames = waveform[:, frame_idx]  # (batch, n_frames, frame_length)
 
         # 3) Apply Hann window to each frame.
-        frames = frames * self.hann_window.value[None, None, :]
+        frames = frames * self.hann_window.get_value()[None, None, :]
 
         # 4) Zero-pad frames to n_fft length if n_fft > frame_length.
         pad_len = self.n_fft - self.frame_length
@@ -223,7 +223,7 @@ class LogMelSpectrogram(nnx.Module):
         # spectrum: (batch, n_frames, n_fft // 2 + 1)
 
         # 5) Apply mel filterbank: map linear-frequency bins → mel bins.
-        mel = jnp.matmul(spectrum, self.filterbank.value)
+        mel = jnp.matmul(spectrum, self.filterbank.get_value())
         # mel: (batch, n_frames, n_mels)
 
         # 6) Log-compress: prevents large energy values from dominating.
@@ -246,7 +246,7 @@ class ConvSubsampling(nnx.Module):
     of audio at 16kHz (roughly 80 ms per audio token).
 
     Structure:
-      Conv(stride=2) → SiLU → Conv(stride=2) → SiLU → Conv(stride=2)
+      Conv(stride=2) → SiLU → Conv(stride=2) → SiLU → Conv(stride=2) → SiLU
 
     Input  shape: (batch, T,   n_mels)
     Output shape: (batch, T//8, hidden_dim)
@@ -300,7 +300,7 @@ class ConvSubsampling(nnx.Module):
         """
         x = jax.nn.silu(self.conv1(x))  # (batch, T//2, hidden_dim)
         x = jax.nn.silu(self.conv2(x))  # (batch, T//4, hidden_dim)
-        x = self.conv3(x)               # (batch, T//8, hidden_dim)
+        x = jax.nn.silu(self.conv3(x))  # (batch, T//8, hidden_dim)
         return x
 
 

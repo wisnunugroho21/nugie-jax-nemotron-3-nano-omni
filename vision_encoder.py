@@ -629,7 +629,7 @@ class VisionEncoder(nnx.Module):
         # Step 2: prepend the learnable CLS token.
         # Broadcast (1, 1, D) → (B, 1, D), then concatenate at position 0.
         # Every subsequent attention layer can read from and write to this token.
-        cls = jnp.broadcast_to(self.cls_token.value, (batch, 1, tokens.shape[-1]))
+        cls = jnp.broadcast_to(self.cls_token.get_value(), (batch, 1, tokens.shape[-1]))
         full_seq = jnp.concatenate([cls, tokens], axis=1)  # (B, 1+N, D)
 
         # Step 3: transformer blocks — CLS and patch tokens attend to each other.

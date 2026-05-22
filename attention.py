@@ -1,13 +1,15 @@
 """
-Minimal Grouped-Query Attention (GQA) in JAX/Flax NNX.
+Grouped-Query Attention (GQA) in JAX/Flax NNX.
 
-This file implements a simple, educational attention block used by the
-Nemotron 3 Nano hybrid model:
+This file implements the attention block used by the Nemotron 3 Nano hybrid model:
 - Causal self-attention (decoder-only masking)
 - Grouped-query attention (more query heads than KV heads)
-- No positional embeddings
+- No positional embeddings (per paper: "We do not use any positional embeddings")
 - No dropout
 - No bias on linear projections
+
+Position information is handled implicitly by the Mamba-2 layers in the hybrid stack.
+The sparse attention layers operate purely on content without positional encoding.
 
 The implementation prioritizes readability over speed.
 """
@@ -23,19 +25,19 @@ from flax import nnx
 
 class GroupedQueryAttention(nnx.Module):
     """
-    Minimal causal self-attention with grouped-query heads.
+    Causal self-attention with grouped-query heads.
 
-    Nemotron 3 Nano design choices:
+    Nemotron 3 Nano design choices (arXiv:2512.20848, §2.1):
     - Query heads and KV heads can be different (GQA)
     - No positional embeddings
     - No dropout
     - No bias on linear projections
 
     Args:
-        d_model: Hidden/model dimension.
+        d_model:         Hidden/model dimension.
         num_query_heads: Number of query heads.
-        num_kv_heads: Number of key/value heads.
-        head_dim: Per-head channel dimension.
+        num_kv_heads:    Number of key/value heads.
+        head_dim:        Per-head channel dimension.
     """
 
     def __init__(

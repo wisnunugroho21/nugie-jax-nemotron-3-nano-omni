@@ -363,7 +363,6 @@ class SparseMoE(nnx.Module):
 
         Returns:
             y: (batch, seqlen, d_model)
-            jnp.zeros(()) (optional): only returned when return_aux_loss=True
         """
         batch, seqlen, d_model = x.shape
         assert d_model == self.d_model, "Input d_model does not match MoE config"
