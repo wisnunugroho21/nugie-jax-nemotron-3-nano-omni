@@ -35,7 +35,7 @@ Each mixer is followed by a **Sparse Mixture-of-Experts (MoE)** layer.
 
 #### 2. **Grouped-Query Attention** (`attention.py`)
 - Causal masking (decoder-only) for language modeling
-- Rotary Position Embeddings (RoPE) for relative position awareness
+- No positional embeddings (position is carried by recurrent Mamba blocks)
 - Multiple query heads but shared KV heads (reduces parameters & memory)
 
 #### 3. **Sparse Mixture-of-Experts** (`moe.py`)
@@ -48,7 +48,7 @@ Each mixer is followed by a **Sparse Mixture-of-Experts (MoE)** layer.
 #### 4. **Hybrid Model** (`nemotron.py`)
 - Configurable layer pattern (e.g., Mamba→MoE→Attention→MoE)
 - Pre-norm RMSNorm residual connections
-- Token embedding + rotating position embeddings
+- Token embedding with no explicit positional embeddings
 
 #### 5. **Vision Encoder** (`vision_encoder.py`)
 - ViT-style image encoder inspired by C-RADIOv4-H
@@ -240,6 +240,7 @@ have PAD/BOS/EOS IDs available.
 ```
 nugie-jax-nemotron-3-nano-omni/
 ├── app.py                          # Training loop, evaluation, interactive chat
+├── train_omni.py                   # Staged omni SFT pipeline + RL objective helpers
 ├── nemotron.py                     # LLM backbone (config + hybrid layers)
 ├── nemotron_omni.py                # Full multimodal model (vision + audio + text)
 ├── attention.py                    # Grouped-Query Attention (GQA) implementation

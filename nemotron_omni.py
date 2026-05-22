@@ -76,6 +76,8 @@ class NemotronOmniConfig:
 
     def validate(self) -> None:
         """Check alignment constraints between sub-configs."""
+        self.vision.validate()
+        self.audio.validate()
         assert self.vision.proj_dim == self.llm.d_model, (
             f"vision.proj_dim ({self.vision.proj_dim}) must equal "
             f"llm.d_model ({self.llm.d_model}) so visual tokens fit the LLM"
@@ -153,6 +155,36 @@ class NemotronOmniModel(nnx.Module):
             rngs=rngs,
         )
 
+    def _validate_modalities(
+        self,
+        input_ids: jax.Array,
+        pixel_values: jax.Array | None,
+        waveform: jax.Array | None,
+    ) -> None:
+        if input_ids.ndim != 2:
+            raise ValueError(
+                f"input_ids must have shape (batch, length), got ndim={input_ids.ndim}"
+            )
+
+        batch_size = input_ids.shape[0]
+        if pixel_values is not None:
+            if pixel_values.ndim != 4:
+                raise ValueError(
+                    "pixel_values must have shape (batch, H, W, C) when provided"
+                )
+            if pixel_values.shape[0] != batch_size:
+                raise ValueError(
+                    "pixel_values batch size must match input_ids batch size"
+                )
+
+        if waveform is not None:
+            if waveform.ndim != 2:
+                raise ValueError(
+                    "waveform must have shape (batch, T) when provided"
+                )
+            if waveform.shape[0] != batch_size:
+                raise ValueError("waveform batch size must match input_ids batch size")
+
     def encode_image(self, pixel_values: jax.Array) -> jax.Array:
         """
         Encode an image into LLM-compatible visual tokens.
@@ -208,6 +240,8 @@ class NemotronOmniModel(nnx.Module):
             logits: (batch, total_T, vocab_size)
                     total_T = N_vis (if image) + N_aud (if audio) + L
         """
+        self._validate_modalities(input_ids, pixel_values, waveform)
+
         # ── Step 1: Embed text tokens ─────────────────────────────────────────
         # Use the LLM's token embedding table (same as a text-only forward pass).
         text_tokens = self.llm.embedding(input_ids)  # (B, L, d_model)
@@ -215,22 +249,35 @@ class NemotronOmniModel(nnx.Module):
         # ── Step 2: Collect all token sequences ───────────────────────────────
         # We build a list and concatenate once — clean and modality-agnostic.
         token_parts = []
+        n_vision_tokens = 0
+        n_audio_tokens = 0
 
         if pixel_values is not None:
             # Visual prefix: encode image → project to d_model.
             vis_tokens = self.encode_image(pixel_values)  # (B, N_vis, d_model)
             token_parts.append(vis_tokens)
+            n_vision_tokens = int(vis_tokens.shape[1])
 
         if waveform is not None:
             # Audio prefix: encode waveform → project to d_model.
             aud_tokens = self.encode_audio(waveform)      # (B, N_aud, d_model)
             token_parts.append(aud_tokens)
+            n_audio_tokens = int(aud_tokens.shape[1])
 
         # Text tokens always go last so the LLM generates text as output.
         token_parts.append(text_tokens)
 
         # ── Step 3: Fuse all tokens into one flat sequence ────────────────────
         x = jnp.concatenate(token_parts, axis=1)  # (B, total_T, d_model)
+        total_tokens = int(x.shape[1])
+        chunk_size = self.config.llm.mamba_chunk_size
+        if total_tokens % chunk_size != 0:
+            raise ValueError(
+                "Fused sequence length must be divisible by mamba_chunk_size. "
+                f"Got total={total_tokens} "
+                f"(vision={n_vision_tokens}, audio={n_audio_tokens}, text={int(text_tokens.shape[1])}), "
+                f"chunk_size={chunk_size}."
+            )
 
         # ── Step 4: Run through all LLM backbone blocks ───────────────────────
         # We call the blocks directly here (bypassing llm.__call__ which would

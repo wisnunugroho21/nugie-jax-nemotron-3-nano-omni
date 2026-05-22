@@ -571,7 +571,7 @@ def cross_entropy_loss(
     mask = loss_mask.astype(losses.dtype)
     masked_sum = jnp.sum(losses * mask)
     denom = jnp.sum(mask)
-    return jnp.where(denom > 0, masked_sum / denom, losses.mean())
+    return jnp.where(denom > 0, masked_sum / denom, jnp.zeros((), losses.dtype))
 
 
 def create_lr_schedule(

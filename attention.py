@@ -4,7 +4,7 @@ Grouped-Query Attention (GQA) in JAX/Flax NNX.
 This file implements the attention block used by the Nemotron 3 Nano hybrid model:
 - Causal self-attention (decoder-only masking)
 - Grouped-query attention (more query heads than KV heads)
-- No positional embeddings (per paper: "We do not use any positional embeddings")
+- No positional embeddings
 - No dropout
 - No bias on linear projections
 

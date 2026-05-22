@@ -1,7 +1,7 @@
 """
-Staged SFT + RL Training for Nemotron 3 Nano Omni.
+Staged SFT + RL Utilities for Nemotron 3 Nano Omni.
 
-Implements the full training recipe from:
+Implements the SFT curriculum and RL loss helpers from:
   "Nemotron 3 Nano Omni: Efficient and Open Multimodal Intelligence"
   arXiv:2604.24954
 
@@ -32,6 +32,9 @@ After SFT, the model is further refined with a staged RL curriculum:
   3. Image-RL  — Outcome-based GSPO on visual reasoning tasks
   4. Omni-RL   — GSPO on all modalities (~120K prompts, 113 sub-datasets)
   5. Text-RL-2 — Second round of text RL (same as Text-RL-1)
+
+This file includes a runnable SFT pipeline and a documented RL pipeline stub
+with objective implementations (DPO/BCO/GSPO).
 
 == Parameter Freezing ==
 
@@ -434,8 +437,9 @@ def cross_entropy_loss(
     mask = loss_mask.astype(per_token_loss.dtype)
     masked_sum = jnp.sum(per_token_loss * mask)
     denom = jnp.sum(mask)
-    # Guard against all-zero masks (e.g., a user-only batch).
-    return jnp.where(denom > 0, masked_sum / denom, per_token_loss.mean())
+    # Guard against all-zero masks (e.g., a user-only batch): zero loss means
+    # "skip this batch" instead of accidentally supervising masked positions.
+    return jnp.where(denom > 0, masked_sum / denom, jnp.zeros((), per_token_loss.dtype))
 
 
 def multimodal_lm_loss(
@@ -471,13 +475,33 @@ def multimodal_lm_loss(
                          1.0 = supervised (e.g., assistant turns)
                          0.0 = masked out (e.g., user turns)
     """
-    # Offset into the fused sequence where the text tokens begin.
-    n_prefix = n_vision_tokens + n_audio_tokens
+    if input_ids.ndim != 2:
+        raise ValueError("input_ids must have shape (batch, L)")
+    if logits_all.ndim != 3:
+        raise ValueError("logits_all must have shape (batch, total_T, vocab)")
+
+    if logits_all.shape[0] != input_ids.shape[0]:
+        raise ValueError("logits_all and input_ids must have the same batch size")
+
+    L = input_ids.shape[1]
+    if L < 2:
+        raise ValueError("input_ids length must be at least 2 for next-token loss")
+
+    n_prefix = int(logits_all.shape[1]) - int(L)
+    if n_prefix < 0:
+        raise ValueError("logits_all sequence length must be >= text sequence length")
+
+    expected_prefix = int(n_vision_tokens + n_audio_tokens)
+    if expected_prefix != n_prefix:
+        raise ValueError(
+            "Prefix token mismatch: "
+            f"got n_vision_tokens + n_audio_tokens = {expected_prefix}, "
+            f"but logits imply prefix length {n_prefix}."
+        )
 
     # Extract logits for text prediction positions only.
     # Position n_prefix + i predicts text token at position i+1.
     # We have L text tokens → L-1 prediction steps.
-    L = input_ids.shape[1]
     logits_text = logits_all[:, n_prefix : n_prefix + L - 1, :]   # (B, L-1, vocab)
 
     # Next-token targets: shift input_ids left by one position.
@@ -644,6 +668,30 @@ class MultimodalBatch(NamedTuple):
     waveform: jax.Array | None      # (B, T) float32, or None
 
 
+def _estimate_audio_token_count(
+    audio_samples: int,
+    frame_length: int = 400,
+    hop_length: int = 160,
+    conv_downsample_layers: int = 3,
+) -> int:
+    """
+    Estimate output token count of the audio encoder from raw sample length.
+
+    Mirrors the implemented pipeline:
+      waveform length -> log-mel frame count
+      n_frames = floor((T - frame_length) / hop_length) + 1
+      then `conv_downsample_layers` stride-2 convs with same padding (ceil/2 each).
+    """
+    n_frames = (audio_samples - frame_length) // hop_length + 1
+    if n_frames <= 0:
+        raise ValueError(
+            "audio_samples is too small for the configured frame_length/hop_length"
+        )
+    for _ in range(conv_downsample_layers):
+        n_frames = math.ceil(n_frames / 2)
+    return n_frames
+
+
 def make_dummy_text_batch(
     batch_size: int,
     seq_len: int,
@@ -735,13 +783,7 @@ def make_dummy_audio_batch(
 
     The text length is chosen so (n_audio + n_text) is divisible by chunk_size.
     """
-    # Approximation: 3 stride-2 conv layers each use ceiling division.
-    # ceil(ceil(ceil(100/2)/2)/2) = ceil(ceil(50/2)/2) = ceil(25/2) = 13 for 16000 samples.
-    hop_length = 160          # 10ms hop at 16kHz
-    mel_frames = audio_samples // hop_length
-    for _ in range(3):        # 3 stride-2 conv layers (8× total downsampling)
-        mel_frames = math.ceil(mel_frames / 2)
-    n_audio_tokens = mel_frames  # 13 for audio_samples=16000
+    n_audio_tokens = _estimate_audio_token_count(audio_samples)
 
     # Pad so total sequence is divisible by chunk_size.
     remainder = n_audio_tokens % chunk_size
@@ -781,11 +823,7 @@ def make_dummy_omni_batch(
     pixel_shuffle_factor = 4
     n_vision_tokens = (image_size // patch_size) ** 2 // pixel_shuffle_factor  # 4
 
-    hop_length = 160
-    mel_frames = audio_samples // hop_length
-    for _ in range(3):        # 3 stride-2 conv layers (ceiling division)
-        mel_frames = math.ceil(mel_frames / 2)
-    n_audio_tokens = mel_frames  # 13 for audio_samples=16000
+    n_audio_tokens = _estimate_audio_token_count(audio_samples)
 
     # Determine text length to make total divisible by chunk_size.
     n_prefix = n_vision_tokens + n_audio_tokens
@@ -1079,6 +1117,16 @@ def gspo_loss(
         Scalar GSPO loss.
     """
     G = 16  # Number of rollouts per prompt (paper §3.2: "16 rollouts per prompt")
+    if rewards.shape[0] % G != 0:
+        raise ValueError(
+            f"rewards batch size ({rewards.shape[0]}) must be divisible by G={G}"
+        )
+    if logits.shape[0] != rewards.shape[0]:
+        raise ValueError("logits and rewards must have the same batch size")
+    if ref_logits.shape[0] != rewards.shape[0]:
+        raise ValueError("ref_logits and rewards must have the same batch size")
+    if input_ids.shape[0] != rewards.shape[0]:
+        raise ValueError("input_ids and rewards must have the same batch size")
 
     def _seq_log_prob(lgs: jax.Array, ids: jax.Array) -> jax.Array:
         """Sum of log-probs over the sequence (sequence-level log π)."""

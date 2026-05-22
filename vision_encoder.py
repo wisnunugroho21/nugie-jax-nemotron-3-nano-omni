@@ -86,6 +86,37 @@ class VisionEncoderConfig:
     #   Populate to enable multi-teacher distillation during training; one entry
     #   per teacher causes one DistillationHead + a CLS token to be created.
 
+    def validate(self) -> None:
+        """Validate dimensions and shape assumptions used by the encoder."""
+        if self.image_size <= 0 or self.patch_size <= 0:
+            raise ValueError("image_size and patch_size must be > 0")
+        if self.image_size % self.patch_size != 0:
+            raise ValueError("image_size must be divisible by patch_size")
+
+        patch_grid = self.image_size // self.patch_size
+        if patch_grid % 2 != 0:
+            raise ValueError(
+                "(image_size // patch_size) must be even for 2x2 pixel shuffle downsampling"
+            )
+
+        if self.hidden_dim <= 0 or self.num_heads <= 0 or self.head_dim <= 0:
+            raise ValueError("hidden_dim, num_heads, and head_dim must be > 0")
+        if self.hidden_dim != self.num_heads * self.head_dim:
+            raise ValueError("hidden_dim must equal num_heads * head_dim")
+
+        if self.num_layers <= 0 or self.mlp_dim <= 0 or self.proj_dim <= 0:
+            raise ValueError("num_layers, mlp_dim, and proj_dim must be > 0")
+
+        for teacher in self.teachers:
+            if teacher.spatial_dim <= 0:
+                raise ValueError(
+                    f"Teacher '{teacher.name}' must have spatial_dim > 0"
+                )
+            if teacher.summary_dim < 0:
+                raise ValueError(
+                    f"Teacher '{teacher.name}' must have summary_dim >= 0"
+                )
+
 
 # =============================================================================
 # Patch Embedding
@@ -126,6 +157,10 @@ class PatchEmbedding(nnx.Module):
         """
         batch, H, W, C = x.shape
         p = self.patch_size
+        if H % p != 0 or W % p != 0:
+            raise ValueError(
+                f"Input image size ({H}x{W}) must be divisible by patch_size ({p})"
+            )
         h_patches, w_patches = H // p, W // p
 
         # Reshape image into a 2D grid of patches.
@@ -495,6 +530,10 @@ class PixelShuffle(nnx.Module):
             downsampled: (batch, (h//2)*(w//2), D)
         """
         batch, _, D = tokens.shape
+        if h % 2 != 0 or w % 2 != 0:
+            raise ValueError(
+                f"PixelShuffle requires even h and w, got h={h}, w={w}"
+            )
 
         # Step 1: restore the 2D spatial layout.
         grid = tokens.reshape(batch, h, w, D)
@@ -534,6 +573,7 @@ class VisionEncoder(nnx.Module):
     """
 
     def __init__(self, config: VisionEncoderConfig, rngs: nnx.Rngs):
+        config.validate()
         self.config = config
         self.patch_embed = PatchEmbedding(config, rngs=rngs)
         self.cpe = ConditionalPositionalEncoding(config.hidden_dim, rngs=rngs)

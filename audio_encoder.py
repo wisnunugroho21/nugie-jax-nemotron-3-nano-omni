@@ -61,6 +61,32 @@ class AudioEncoderConfig:
     conv_kernel_size: int = 31  # Depthwise conv kernel in the conv module
     proj_dim: int = 128         # Output dimension — must equal LLM d_model
 
+    def validate(self) -> None:
+        """Validate dimensions and shape assumptions used by the encoder."""
+        if (
+            self.sample_rate <= 0
+            or self.n_mels <= 0
+            or self.n_fft <= 0
+            or self.frame_length <= 0
+            or self.hop_length <= 0
+        ):
+            raise ValueError(
+                "sample_rate, n_mels, n_fft, frame_length, and hop_length must be > 0"
+            )
+        if self.n_fft < self.frame_length:
+            raise ValueError("n_fft must be >= frame_length")
+
+        if self.hidden_dim <= 0 or self.num_heads <= 0 or self.head_dim <= 0:
+            raise ValueError("hidden_dim, num_heads, and head_dim must be > 0")
+        if self.hidden_dim != self.num_heads * self.head_dim:
+            raise ValueError("hidden_dim must equal num_heads * head_dim")
+
+        if self.num_layers <= 0 or self.ffn_dim <= 0 or self.proj_dim <= 0:
+            raise ValueError("num_layers, ffn_dim, and proj_dim must be > 0")
+
+        if self.conv_kernel_size <= 0 or self.conv_kernel_size % 2 == 0:
+            raise ValueError("conv_kernel_size must be a positive odd integer")
+
 
 # =============================================================================
 # Mel Filterbank Builder (pure Python/NumPy, runs once at init)
@@ -189,6 +215,11 @@ class LogMelSpectrogram(nnx.Module):
         Returns:
             log_mel: (batch, n_frames, n_mels) log-mel spectrogram features
         """
+        if waveform.ndim != 2:
+            raise ValueError(
+                f"waveform must have shape (batch, T), got ndim={waveform.ndim}"
+            )
+
         # 1) Pre-emphasis: boost high frequencies, suppress low-frequency bias.
         #    Boundary: keep the very first sample unchanged.
         waveform = jnp.concatenate(
@@ -199,6 +230,10 @@ class LogMelSpectrogram(nnx.Module):
         # 2) Frame the signal into overlapping short-time windows.
         #    Build an index matrix: frame_idx[i, j] = start_of_frame_i + j
         T = waveform.shape[-1]
+        if T < self.frame_length:
+            raise ValueError(
+                f"waveform length ({T}) must be >= frame_length ({self.frame_length})"
+            )
         n_frames = (T - self.frame_length) // self.hop_length + 1
 
         # (n_frames, frame_length) index matrix for advanced indexing.
@@ -521,6 +556,7 @@ class AudioEncoder(nnx.Module):
     """
 
     def __init__(self, config: AudioEncoderConfig, rngs: nnx.Rngs):
+        config.validate()
         self.log_mel = LogMelSpectrogram(config, rngs=rngs)
         self.subsampling = ConvSubsampling(config.n_mels, config.hidden_dim, rngs=rngs)
         self.blocks = nnx.List(
